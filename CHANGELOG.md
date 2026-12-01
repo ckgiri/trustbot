@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 (2026-12-02)
+
+- **Middleware** in `trustbot/middleware`: `guard()` for Next.js `proxy.ts`, Cloudflare Workers, Deno and Bun; `express()` and `hono()`. It blocks spoofed bots with a 403 by default, finds the client IP on Cloudflare, Vercel, Netlify and Fly.io, and never trusts `x-forwarded-for` by itself.
+- **IP lists ship in the package**, so checks are instant from the first request and work without network access. A fresh copy still downloads in the background, and trustbot waits for it before calling a request fake on the shipped copy alone. Refreshed every week by CI.
+- New `offline` option: never download IP lists.
+- New `snapshotDate` export: when the shipped IP lists were downloaded.
+- Clearer reason when no client IP is passed.
+
 ## 1.0.0 (2026-12-02)
 
 First release.

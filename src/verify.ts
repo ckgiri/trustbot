@@ -1,9 +1,10 @@
 import { bots, canVerify, type Bot } from "./bots.js";
-import { inRanges, parseIp, type Cidr } from "./cidr.js";
+import { inRanges, parseIp } from "./cidr.js";
 import { dohResolver, nodeResolver, type Resolver } from "./dns.js";
 import { botForAgent, identify } from "./identify.js";
 import { shared } from "./shared.js";
-import { loadRanges } from "./ranges.js";
+import { loadFreshRanges, loadRanges, type Loaded } from "./ranges.js";
+import { snapshotDate } from "./snapshot.js";
 import { getHeader, hasSignature, verifySignature, type HeaderSource } from "./signature.js";
 
 export type { Resolver };
@@ -62,6 +63,11 @@ export interface Options {
   signatureAgents?: readonly string[];
   /** Allowed clock difference for signatures, in seconds. Default: 60. */
   clockSkew?: number;
+  /**
+   * Never download IP lists: use only the copy that ships in the package (see `snapshotDate`).
+   * Signatures and reverse DNS still use the network. Default: false.
+   */
+  offline?: boolean;
 }
 
 const HOUR = 3_600_000;
@@ -197,17 +203,26 @@ export async function verify(input: Input, options: Options = {}): Promise<Resul
 
   if (!bot) return result("not-a-bot", undefined, null, userAgent ? "the User-Agent names no bot trustbot knows" : "no User-Agent");
   if (!canVerify(bot)) return result("unverifiable", bot, null, `${bot.operator} publishes no way to verify ${bot.name}`);
-  if (!parseIp(ip)) return result("unknown", bot, null, `"${input.ip}" is not an IP address`);
+  if (!parseIp(ip)) return result("unknown", bot, null, ip ? `"${input.ip}" is not an IP address` : "no client IP was passed (in middleware, set the ip or ipHeader option)");
 
   // 2. Published IP ranges.
   let rangeReason: string | undefined;
   if (bot.ipRanges?.length) {
-    const ttl = options.cacheTtl ?? DAY;
-    const lists = await Promise.all(bot.ipRanges.map((u) => loadRanges(u, { fetch: options.fetch, cacheTtl: ttl, timeout: options.timeout ?? 5_000 })));
-    const loaded = lists.filter((l): l is Cidr[] => Boolean(l));
-    if (loaded.some((l) => inRanges(ip, l))) return result("verified", bot, "ip-ranges", `${ip} is in ${bot.operator}'s published IP ranges for ${bot.name}`);
-    if (loaded.length === lists.length) {
-      rangeReason = `${ip} is not in ${bot.operator}'s published IP ranges for ${bot.name}`;
+    const urls = bot.ipRanges;
+    const opts = { fetch: options.fetch, cacheTtl: options.cacheTtl ?? DAY, timeout: options.timeout ?? 5_000, offline: options.offline };
+    const inAny = (ls: (Loaded | undefined)[]) => ls.some((l) => l && inRanges(ip, l.ranges));
+    const verified = () => result("verified", bot!, "ip-ranges", `${ip} is in ${bot!.operator}'s published IP ranges for ${bot!.name}`);
+    let lists = await Promise.all(urls.map((u) => loadRanges(u, opts)));
+    if (inAny(lists)) return verified();
+    // Not in the copy that ships in the package? The operator may have added ranges since, so
+    // check a fresh download before calling it fake. (With reverse DNS, step 3 covers that.)
+    if (!bot.rdns?.length && !options.offline && lists.some((l) => !l?.fresh)) {
+      lists = await Promise.all(urls.map((u) => loadFreshRanges(u, opts)));
+      if (inAny(lists)) return verified();
+    }
+    if (lists.every(Boolean)) {
+      const stale = lists.some((l) => !l?.fresh) ? ` (list from ${snapshotDate})` : "";
+      rangeReason = `${ip} is not in ${bot.operator}'s published IP ranges for ${bot.name}${stale}`;
       if (!bot.rdns?.length) return result("spoofed", bot, "ip-ranges", rangeReason);
     } else if (!bot.rdns?.length) {
       return result("unknown", bot, "ip-ranges", `couldn't download ${bot.operator}'s IP ranges`);

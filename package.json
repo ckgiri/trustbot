@@ -1,6 +1,6 @@
 {
   "name": "trustbot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Is that bot real? Verify GPTBot, ClaudeBot, Googlebot, bingbot and 37 more bots against official IP ranges, reverse DNS and Web Bot Auth signatures. Works in Node, Next.js, Cloudflare Workers and the edge. Zero dependencies.",
   "keywords": [
     "bot",
@@ -50,6 +50,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./middleware": {
+      "import": {
+        "types": "./dist/middleware.d.ts",
+        "default": "./dist/middleware.js"
+      },
+      "require": {
+        "types": "./dist/middleware.d.cts",
+        "default": "./dist/middleware.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -67,10 +77,14 @@
     "test": "tsup --silent && vitest run",
     "typecheck": "tsc -p .",
     "check-sources": "tsup --silent && node scripts/check-sources.mjs",
-    "prepublishOnly": "npm run typecheck && npm test"
+    "prepublishOnly": "npm run typecheck && npm test",
+    "snapshot": "tsup --silent && node scripts/snapshot.mjs"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/node": "^20.14.0",
+    "express": "^5.3.0",
+    "hono": "^4.13.23",
     "tsup": "^8.3.0",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"

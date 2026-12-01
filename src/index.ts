@@ -5,6 +5,7 @@ import { clearKeyCache } from "./signature.js";
 export { bots, canVerify, listUpdated, type Bot, type BotKind } from "./bots.js";
 export { botForAgent, getBot, identify } from "./identify.js";
 export { verify, type Input, type Method, type Options, type Result, type Verdict } from "./verify.js";
+export { snapshotDate } from "./snapshot.js";
 export { dohResolver, type DohOptions, type Resolver } from "./dns.js";
 export { hasSignature, signatureBase, thumbprint, verifySignature, type SignatureResult } from "./signature.js";
 

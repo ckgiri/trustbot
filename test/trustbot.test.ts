@@ -69,24 +69,46 @@ describe("identify", () => {
 });
 
 describe("verify with IP ranges", () => {
-  const ranges = { "https://openai.com/gptbot.json": prefixes("20.171.206.0/24", "2603:1030:1::/48") };
+  // 20.171.206.0/24 is in the copy of OpenAI's list that ships in the package. The fake downloads
+  // below add 192.0.2.0/24 and 2001:db8::/32, as if OpenAI had published new ranges since.
+  const GPTBOT = "https://openai.com/gptbot.json";
+  const ranges = { [GPTBOT]: prefixes("20.171.206.0/24", "192.0.2.0/24", "2001:db8::/32") };
 
-  it("verifies an IP inside the published ranges", async () => {
-    const r = await verify({ ip: "20.171.206.12", userAgent: UA.gptbot }, { fetch: fakeFetch(ranges) });
+  it("verifies from the shipped list without downloading", async () => {
+    const f = fakeFetch({});
+    const r = await verify({ ip: "20.171.206.12", userAgent: UA.gptbot }, { fetch: f, offline: true });
     expect(r).toMatchObject({ verdict: "verified", verified: true, method: "ip-ranges" });
     expect(r.bot?.name).toBe("GPTBot");
+    expect(f.calls).toEqual([]);
   });
 
-  it("verifies IPv6 and IPv4-mapped addresses", async () => {
+  it("checks a fresh list before calling an IP fake", async () => {
     const f = fakeFetch(ranges);
-    expect((await verify({ ip: "2603:1030:1::5", userAgent: UA.gptbot }, { fetch: f })).verdict).toBe("verified");
-    expect((await verify({ ip: "::ffff:20.171.206.12", userAgent: UA.gptbot }, { fetch: f })).verdict).toBe("verified");
+    expect((await verify({ ip: "192.0.2.7", userAgent: UA.gptbot }, { fetch: f })).verdict).toBe("verified");
+    expect((await verify({ ip: "2001:db8::5", userAgent: UA.gptbot }, { fetch: f })).verdict).toBe("verified");
+    expect((await verify({ ip: "::ffff:192.0.2.7", userAgent: UA.gptbot }, { fetch: f })).verdict).toBe("verified");
+    expect(f.calls).toEqual([GPTBOT]);
   });
 
   it("catches a fake", async () => {
     const r = await verify({ ip: "203.0.113.9", userAgent: UA.gptbot }, { fetch: fakeFetch(ranges) });
     expect(r).toMatchObject({ verdict: "spoofed", verified: false, method: "ip-ranges" });
-    expect(r.reason).toContain("not in OpenAI's published IP ranges");
+    expect(r.reason).toBe("203.0.113.9 is not in OpenAI's published IP ranges for GPTBot");
+  });
+
+  it("falls back to the shipped list when the download fails", async () => {
+    const down = fakeFetch({});
+    expect((await verify({ ip: "20.171.206.12", userAgent: UA.gptbot }, { fetch: down })).verdict).toBe("verified");
+    const r = await verify({ ip: "203.0.113.9", userAgent: UA.gptbot }, { fetch: down });
+    expect(r.verdict).toBe("spoofed");
+    expect(r.reason).toContain("(list from ");
+  });
+
+  it("offline: never downloads", async () => {
+    const f = fakeFetch(ranges);
+    const r = await verify({ ip: "192.0.2.7", userAgent: UA.gptbot }, { fetch: f, offline: true });
+    expect(r.verdict).toBe("spoofed");
+    expect(f.calls).toEqual([]);
   });
 
   it("reads the User-Agent from headers", async () => {
@@ -96,37 +118,34 @@ describe("verify with IP ranges", () => {
     expect((await verify({ ip: "20.171.206.1", request }, { fetch: fakeFetch(ranges) })).verdict).toBe("verified");
   });
 
-  it("says unknown, not spoofed, when the list can't be downloaded", async () => {
-    const r = await verify({ ip: "20.171.206.12", userAgent: UA.gptbot }, { fetch: fakeFetch({}) })
-    expect(r).toMatchObject({ verdict: "unknown", verified: null });
-  });
-
-  it("downloads each list once", async () => {
+  it("downloads each list once, and backs off after a failure", async () => {
     const f = fakeFetch(ranges);
-    await Promise.all([1, 2, 3].map((n) => verify({ ip: `20.171.206.${n}`, userAgent: UA.gptbot }, { fetch: f })));
-    await verify({ ip: "20.171.206.4", userAgent: UA.gptbot }, { fetch: f });
+    await Promise.all([1, 2, 3].map((n) => verify({ ip: `203.0.113.${n}`, userAgent: UA.gptbot }, { fetch: f })));
+    await verify({ ip: "203.0.113.4", userAgent: UA.gptbot }, { fetch: f });
     expect(f.calls).toHaveLength(1);
+    clearCache();
+    const down = fakeFetch({});
+    for (const n of [1, 2, 3]) await verify({ ip: `203.0.113.${n}`, userAgent: UA.gptbot }, { fetch: down });
+    expect(down.calls).toHaveLength(1);
   });
 
-  it("keeps using the last list when a refresh fails", async () => {
-    const good = fakeFetch(ranges);
-    await verify({ ip: "20.171.206.1", userAgent: UA.gptbot }, { fetch: good, cacheTtl: 0 });
-    const down = fakeFetch({});
-    const r = await verify({ ip: "20.171.206.1", userAgent: UA.gptbot }, { fetch: down, cacheTtl: 0 });
+  it("keeps using the last download when a refresh fails", async () => {
+    await verify({ ip: "192.0.2.1", userAgent: UA.gptbot }, { fetch: fakeFetch(ranges), cacheTtl: 0 });
+    const r = await verify({ ip: "192.0.2.1", userAgent: UA.gptbot }, { fetch: fakeFetch({}), cacheTtl: 0 });
     expect(r.verdict).toBe("verified");
   });
 });
 
 describe("verify with reverse DNS", () => {
   const resolver = fakeResolver(
-    { "66.249.66.1": ["crawl-66-249-66-1.googlebot.com."], "198.51.100.7": ["evil.example.net"], "198.51.100.8": ["crawl-1.googlebot.com"] },
-    { "crawl-66-249-66-1.googlebot.com": ["66.249.66.1"], "crawl-1.googlebot.com": ["66.249.66.200"] },
+    { "192.0.2.10": ["crawl-192-0-2-10.googlebot.com."], "198.51.100.7": ["evil.example.net"], "198.51.100.8": ["crawl-1.googlebot.com"] },
+    { "crawl-192-0-2-10.googlebot.com": ["192.0.2.10"], "crawl-1.googlebot.com": ["192.0.2.200"] },
   );
   // Google's lists don't download here, so only reverse DNS can decide.
   const options = { fetch: fakeFetch({}), resolver };
 
   it("verifies a name that resolves back to the IP", async () => {
-    const r = await verify({ ip: "66.249.66.1", userAgent: UA.googlebot }, options);
+    const r = await verify({ ip: "192.0.2.10", userAgent: UA.googlebot }, options);
     expect(r).toMatchObject({ verdict: "verified", method: "rdns" });
   });
 
@@ -139,8 +158,8 @@ describe("verify with reverse DNS", () => {
   });
 
   it("falls back to DNS for an IP newer than the published list", async () => {
-    const f = fakeFetch(Object.fromEntries(getBot("Googlebot")!.ipRanges!.map((u) => [u, prefixes("192.0.2.0/24")])));
-    const r = await verify({ ip: "66.249.66.1", userAgent: UA.googlebot }, { fetch: f, resolver });
+    const f = fakeFetch(Object.fromEntries(getBot("Googlebot")!.ipRanges!.map((u) => [u, prefixes("198.18.0.0/24")])));
+    const r = await verify({ ip: "192.0.2.10", userAgent: UA.googlebot }, { fetch: f, resolver });
     expect(r).toMatchObject({ verdict: "verified", method: "rdns" });
   });
 
@@ -149,7 +168,7 @@ describe("verify with reverse DNS", () => {
       reverse: async () => Promise.reject(Object.assign(new Error("x"), { code: "ETIMEOUT" })),
       lookup: async () => [],
     };
-    const r = await verify({ ip: "66.249.66.1", userAgent: UA.googlebot }, { fetch: fakeFetch({}), resolver: broken });
+    const r = await verify({ ip: "192.0.2.10", userAgent: UA.googlebot }, { fetch: fakeFetch({}), resolver: broken });
     expect(r.verdict).toBe("unknown");
   });
 });
@@ -165,7 +184,7 @@ describe("other verdicts", () => {
 
 describe("DNS over HTTPS", () => {
   it("builds PTR names", () => {
-    expect(ptrName("66.249.66.1")).toBe("1.66.249.66.in-addr.arpa");
+    expect(ptrName("192.0.2.10")).toBe("10.2.0.192.in-addr.arpa");
     expect(ptrName("2001:db8::1")).toBe("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa");
     expect(ptrName("x")).toBeUndefined();
   });
@@ -173,12 +192,12 @@ describe("DNS over HTTPS", () => {
   it("verifies through a DoH endpoint", async () => {
     const doh = "https://dns.example/dns-query";
     const f = fakeFetch({
-      [`${doh}?name=1.66.249.66.in-addr.arpa&type=PTR`]: { Status: 0, Answer: [{ type: 12, data: "crawl-66-249-66-1.googlebot.com." }] },
-      [`${doh}?name=crawl-66-249-66-1.googlebot.com&type=A`]: { Status: 0, Answer: [{ type: 1, data: "66.249.66.1" }] },
-      [`${doh}?name=crawl-66-249-66-1.googlebot.com&type=AAAA`]: { Status: 0, Answer: [] },
+      [`${doh}?name=10.2.0.192.in-addr.arpa&type=PTR`]: { Status: 0, Answer: [{ type: 12, data: "crawl-192-0-2-10.googlebot.com." }] },
+      [`${doh}?name=crawl-192-0-2-10.googlebot.com&type=A`]: { Status: 0, Answer: [{ type: 1, data: "192.0.2.10" }] },
+      [`${doh}?name=crawl-192-0-2-10.googlebot.com&type=AAAA`]: { Status: 0, Answer: [] },
     });
     const { dohResolver } = await import("../src/dns.js");
-    const r = await verify({ ip: "66.249.66.1", userAgent: UA.googlebot }, { fetch: f, resolver: dohResolver({ endpoint: doh, fetch: f }) });
+    const r = await verify({ ip: "192.0.2.10", userAgent: UA.googlebot }, { fetch: f, resolver: dohResolver({ endpoint: doh, fetch: f }) });
     expect(r).toMatchObject({ verdict: "verified", method: "rdns" });
   });
 });
